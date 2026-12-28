@@ -116,6 +116,7 @@ lz_build_options()
     lz_toggle( "nofog", "Tirar nevoa" );
     lz_opt( "box", "Preco da caixa", lz_list( "0 10 500 950 2000" ), 950 );
     lz_toggle( "boxstay", "Caixa nunca muda de lugar" );
+    lz_opt( "bus", "Chamar onibus (vezes)", lz_list( "0 1 2 3 5 99" ), 2 );
     lz_opt( "drops", "Power-ups por round", lz_list( "0 4 10 20" ), 4 );
     lz_opt( "time", "Velocidade do jogo (%)", lz_list( "50 75 100 125 150 200" ), 100 );
     lz_toggle( "aura", "Aura das classes" );
@@ -158,7 +159,7 @@ lz_reset()
 // as escolhas ficam guardadas entre partidas ate desligar ou fechar o jogo
 lz_save()
 {
-    s = "v2";
+    s = "v3";
 
     for ( i = 0; i < level.lz.order.size; i++ )
         s = s + "," + level.lz.opt[level.lz.order[i]].idx;
@@ -175,7 +176,7 @@ lz_load()
 
     parts = strtok( s, "," );
 
-    if ( parts[0] != "v2" || parts.size != level.lz.order.size + 1 )
+    if ( parts[0] != "v3" || parts.size != level.lz.order.size + 1 )
         return;
 
     for ( i = 0; i < level.lz.order.size; i++ )
@@ -653,7 +654,7 @@ lz_player_init()
     else
     {
         self thread lz_counter_loop();
-        self iprintlnbold( "^2LEVE ZOMBIES 1.3 ^7pronto!  Segure ^3[{+speed_throw}] ^7e aperte ^3[{+melee}]" );
+        self iprintlnbold( "^2LEVE ZOMBIES 1.4 ^7pronto!  Segure ^3[{+speed_throw}] ^7e aperte ^3[{+melee}]" );
     }
 }
 
@@ -951,6 +952,12 @@ lz_do( act, arg )
             foreach ( p in targets )
                 p lz_add_money( arg );
 
+            break;
+        case "bus":
+            self lz_bus_call();
+            break;
+        case "buswhere":
+            self lz_bus_where();
             break;
         case "bankin":
             self lz_bank_in( arg );
@@ -1319,6 +1326,204 @@ lz_perk_flip( p )
         foreach ( t in lz_targets() )
             t thread lz_perk_give( p );
     }
+}
+
+// ---------------------------------------------------------------- onibus (TranZit)
+
+lz_bus_stop_name( id )
+{
+    switch ( id )
+    {
+        case "depot":
+            return "Rodoviaria";
+        case "diner":
+            return "Lanchonete";
+        case "farm":
+            return "Fazenda";
+        case "power":
+            return "Usina";
+    }
+
+    return "Cidade";
+}
+
+lz_bus_near( pos )
+{
+    best = undefined;
+
+    foreach ( id in strtok( "depot diner farm power town", " " ) )
+    {
+        node = getvehiclenode( id, "script_noteworthy" );
+
+        if ( isdefined( node ) && ( !isdefined( best ) || distancesquared( pos, node.origin ) < distancesquared( pos, best.node.origin ) ) )
+        {
+            best = spawnstruct();
+            best.id = id;
+            best.node = node;
+        }
+    }
+
+    return best;
+}
+
+lz_bus_where()
+{
+    stop = lz_bus_near( level.the_bus.origin );
+    m = int( distance( self.origin, level.the_bus.origin ) * 0.0254 );
+
+    if ( isdefined( stop ) )
+        self iprintlnbold( "^3Onibus: ^7perto da " + lz_bus_stop_name( stop.id ) + ", a " + m + " m de voce" );
+}
+
+// motivo para nao trazer agora, ou undefined
+lz_bus_problem()
+{
+    bus = level.the_bus;
+
+    if ( !isdefined( bus ) || !isdefined( bus.ismoving ) || !isdefined( level.flag["OnPriDoorYar"] ) || !isdefined( level.flag["OnPriDoorYar2"] ) || !flag( "OnPriDoorYar" ) && !flag( "OnPriDoorYar2" ) )
+        return "abra a porta da rodoviaria primeiro";
+
+    if ( isdefined( level.flag["ambush_round"] ) && flag( "ambush_round" ) )
+        return "o onibus esta sendo atacado";
+
+    if ( isdefined( bus.disabled_by_emp ) && bus.disabled_by_emp || isdefined( bus.pre_disabled_by_emp ) && bus.pre_disabled_by_emp )
+        return "o onibus esta sem energia";
+
+    if ( isdefined( bus.numplayerson ) && bus.numplayerson > 0 )
+        return "tem gente dentro do onibus";
+
+    return undefined;
+}
+
+lz_bus_street_busy( node )
+{
+    foreach ( p in get_players() )
+    {
+        if ( isalive( p ) && distancesquared( p.origin, node.origin ) < 144400 )
+            return 1;
+    }
+
+    return 0;
+}
+
+lz_bus_call()
+{
+    level endon( "end_game" );
+    lz = level.lz;
+
+    if ( !isdefined( lz.bus_used ) )
+        lz.bus_used = 0;
+
+    if ( isdefined( lz.bus_busy ) )
+    {
+        self lz_msg( "o onibus ja esta vindo" );
+        return;
+    }
+
+    if ( lz.bus_used >= lz_v( "bus" ) && lz_v( "bus" ) < 99 )
+    {
+        self lz_msg( "^1acabaram as chamadas desta partida" );
+        return;
+    }
+
+    why = lz_bus_problem();
+    stop = lz_bus_near( self.origin );
+
+    if ( isdefined( why ) || !isdefined( stop ) )
+    {
+        if ( isdefined( why ) )
+            self lz_msg( "^1" + why );
+
+        return;
+    }
+
+    lz.bus_busy = 1;
+    // o jogador pode sair da partida no meio: o resto roda no level
+    level thread lz_bus_bring( stop );
+}
+
+lz_bus_bring( stop )
+{
+    level endon( "end_game" );
+    bus = level.the_bus;
+    lz_say( "^3Onibus a caminho: ^7" + lz_bus_stop_name( stop.id ) + ". Fique perto, mas fora da rua!" );
+
+    // parado num ponto: pede a saida normal do jogo, que solta os bloqueios e avisa com a buzina
+    t = 0;
+
+    while ( !bus.ismoving && t < 40 )
+    {
+        bus notify( "depart_early" );
+        wait 0.5;
+        t++;
+    }
+
+    t = 0;
+
+    while ( lz_bus_street_busy( stop.node ) && t < 40 )
+    {
+        if ( t % 10 == 0 )
+            lz_say( "^1Saia da rua para o onibus chegar" );
+
+        wait 0.5;
+        t++;
+    }
+
+    why = lz_bus_problem();
+
+    if ( !bus.ismoving )
+        why = "o onibus nao conseguiu sair";
+    else if ( lz_bus_street_busy( stop.node ) )
+        why = "tem gente na rua";
+
+    if ( isdefined( why ) )
+    {
+        lz_say( "^1Onibus cancelado: ^7" + why + ". Nao gastou chamada." );
+        level.lz.bus_busy = undefined;
+        return;
+    }
+
+    // forcestop e do proprio jogo: segura o onibus mesmo se ninguem estiver na area da parada
+    bus.forcestop = 1;
+    bus setspeedimmediate( 0, 30, 30 );
+    wait 0.2;
+
+    foreach ( z in get_round_enemy_array() )
+    {
+        if ( isdefined( z ) && isalive( z ) && distancesquared( z.origin, stop.node.origin ) < 90000 )
+            z dodamage( z.health + 666, z.origin );
+    }
+
+    bus attachpath( stop.node );
+    bus.currentnode = stop.node;
+    wait 0.1;
+    bus notify( "noteworthy", stop.id, stop.node );
+    level.lz.bus_used++;
+    left = lz_v( "bus" ) - level.lz.bus_used;
+
+    if ( lz_v( "bus" ) >= 99 )
+        lz_say( "^2O onibus chegou! ^7Ele espera 45 segundos." );
+    else
+        lz_say( "^2O onibus chegou! ^7Ele espera 45 segundos. Chamadas restantes: " + lz_max( 0, left ) );
+
+    wait 45;
+    bus.forcestop = 0;
+    level.lz.bus_busy = undefined;
+}
+
+lz_say( text )
+{
+    foreach ( p in get_players() )
+        p iprintlnbold( text );
+}
+
+lz_bus_items()
+{
+    if ( !isdefined( level.the_bus ) )
+        return;
+
+    lz_item( "act", "Chamar o onibus", "bus" );
+    lz_item( "act", "Onde esta o onibus?", "buswhere" );
 }
 
 // ---------------------------------------------------------------- banco
@@ -1886,6 +2091,7 @@ lz_shop_items()
     lz_item( "sub", "Escolher classe", "class" );
     lz_item( "sub", "Comprar upgrades", "ups" );
     lz_item( "sub", "Banco", "bank" );
+    lz_bus_items();
 }
 
 // ---------------------------------------------------------------- menus
@@ -1930,6 +2136,7 @@ lz_build_menus()
     lz_item( "sub", "Escolher classe", "class" );
     lz_item( "sub", "Comprar upgrades", "ups" );
     lz_item( "sub", "Banco", "bank" );
+    lz_bus_items();
     lz_item( "sub", "Perfis prontos", "prof" );
     lz_item( "sub", "Jogador", "player" );
     lz_item( "sub", "Armas e dano", "gun" );
@@ -1987,6 +2194,10 @@ lz_build_menus()
 
     lz_menu( "map", "MAPA E NEVOA" );
     lz_opts( "nodenizen nofog box boxstay drops time" );
+
+    if ( isdefined( level.the_bus ) )
+        lz_opts( "bus" );
+
     lz_item( "act", "Abrir todas as portas", "doors" );
     lz_item( "act", "Ligar energia", "power" );
 
