@@ -27,3 +27,7 @@ Opcionais: `versao=`, `novidades=`, `auto=sim` (instala sozinho), `extrair=sim` 
 Limites: 100 MB por arquivo, 350 MB por arquivo dentro do zip, nomes de até 42 letras sem acento. `launch.ini`, `Aurora.xex` e arquivos de NAND são recusados.
 
 `ferramentas/testar.py` simula o Aurora e testa a Central.
+
+## Aurora Leve
+
+`pacotes/aurora-leve` mede por que o Aurora está lento, aplica ajustes que podem ser desfeitos e tem um modo **Controle remoto**: com ele aberto no Xbox, as ordens de `remoto/` são executadas. Para publicar uma ordem: `python3 ferramentas/ordem.py arquivo.lua`, depois commit e push. Este repositório é público: nunca coloque senha em uma ordem. `ferramentas/testar_aurora.py` testa tudo em um Aurora simulado.

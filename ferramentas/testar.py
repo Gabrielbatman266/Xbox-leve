@@ -1,6 +1,6 @@
 """Simula o Aurora (disco, banco, internet) e roda a Central de verdade. Precisa: pip install lupa"""
 import lupa.lua52 as L,hashlib,pathlib,shutil,subprocess,sys,tempfile,zipfile,urllib.parse
-SRC=pathlib.Path(__file__).resolve().parent.parent; W=pathlib.Path(tempfile.mkdtemp())/'r'; shutil.copytree(SRC,W,ignore=shutil.ignore_patterns('.git')); SNAP={}
+SRC=pathlib.Path(__file__).resolve().parent.parent; W=pathlib.Path(tempfile.mkdtemp())/'r'; shutil.copytree(SRC,W,ignore=shutil.ignore_patterns('.git','aurora-leve')); SNAP={}
 def gerar(c='main',ok=True):
     r=subprocess.run([sys.executable,W/'ferramentas/gerar.py',c],capture_output=True,text=True)
     assert (r.returncode==0)==ok,r.stderr+r.stdout
