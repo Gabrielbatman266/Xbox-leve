@@ -276,6 +276,7 @@ lz_start()
     level.callbackplayerdamage = ::lz_player_damage;
     lz.actor_damage = level.callbackactordamage;
     level.callbackactordamage = ::lz_actor_damage;
+    maps\mp\zombies\_zm_spawner::register_zombie_death_event_callback( ::lz_on_kill );
     lz.point_func = level._game_module_point_adjustment;
     level._game_module_point_adjustment = ::lz_points;
     lz.area_func = level.player_out_of_playable_area_monitor_callback;
@@ -432,6 +433,25 @@ lz_player_damage( einflictor, eattacker, idamage, idflags, smeansofdeath, sweapo
     from_zombie = 0;
     old_melee = undefined;
 
+    if ( isdefined( eattacker ) && isdefined( eattacker.lz_owner ) )
+        return;
+
+    if ( isdefined( self.lz_pact_until ) && gettime() < self.lz_pact_until )
+        return;
+
+    // zumbi comum: o jogo ignora idamage e usa meleedamage
+    from_zombie = isdefined( eattacker ) && isdefined( eattacker.is_zombie ) && eattacker.is_zombie && !isdefined( eattacker.custom_damage_func );
+    hit = idamage;
+
+    if ( from_zombie )
+    {
+        old_melee = eattacker.meleedamage;
+        hit = 50;
+
+        if ( isdefined( old_melee ) )
+            hit = old_melee;
+    }
+
     if ( lz_on( self ) )
     {
         if ( isdefined( self.lz_open ) && self.lz_open )
@@ -451,19 +471,6 @@ lz_player_damage( einflictor, eattacker, idamage, idflags, smeansofdeath, sweapo
         if ( scale == 0 )
             return;
 
-        // zumbi comum: o jogo ignora idamage e usa meleedamage
-        from_zombie = isdefined( eattacker ) && isdefined( eattacker.is_zombie ) && eattacker.is_zombie && !isdefined( eattacker.custom_damage_func );
-        hit = idamage;
-
-        if ( from_zombie )
-        {
-            old_melee = eattacker.meleedamage;
-            hit = 50;
-
-            if ( isdefined( old_melee ) )
-                hit = old_melee;
-        }
-
         hit = lz_max( 1, int( hit * scale / 100 ) );
 
         if ( lz_v( "save" ) && hit >= self.health && !self maps\mp\zombies\_zm_laststand::player_is_in_laststand() )
@@ -480,6 +487,14 @@ lz_player_damage( einflictor, eattacker, idamage, idflags, smeansofdeath, sweapo
             idamage = hit;
     }
 
+    if ( hit >= self.health && self lz_pact() )
+    {
+        if ( from_zombie )
+            eattacker.meleedamage = old_melee;
+
+        return;
+    }
+
     self [[ level.lz.player_damage ]]( einflictor, eattacker, idamage, idflags, smeansofdeath, sweapon, vpoint, vdir, shitloc, psoffsettime, boneindex );
 
     if ( from_zombie && isdefined( eattacker ) )
@@ -488,6 +503,9 @@ lz_player_damage( einflictor, eattacker, idamage, idflags, smeansofdeath, sweapo
 
 lz_actor_damage( inflictor, attacker, damage, flags, meansofdeath, weapon, vpoint, vdir, shitloc, psoffsettime, boneindex )
 {
+    if ( isdefined( self.lz_owner ) && !isdefined( self.lz_end ) )
+        return;
+
     if ( isdefined( attacker ) && isplayer( attacker ) && isdefined( damage ) && damage > 0 && !( isdefined( self.team ) && self.team == attacker.team ) )
     {
         on = lz_on( attacker );
@@ -647,6 +665,7 @@ lz_player_init()
     self thread lz_aura_loop();
     self thread lz_revive_loop();
     self thread lz_respawn_loop();
+    self thread lz_soul_loop();
     self thread lz_menu_loop();
 
     if ( !self ishost() )
@@ -654,7 +673,7 @@ lz_player_init()
     else
     {
         self thread lz_counter_loop();
-        self iprintlnbold( "^2LEVE ZOMBIES 1.4 ^7pronto!  Segure ^3[{+speed_throw}] ^7e aperte ^3[{+melee}]" );
+        self iprintlnbold( "^2LEVE ZOMBIES 1.5 ^7pronto!  Segure ^3[{+speed_throw}] ^7e aperte ^3[{+melee}]" );
     }
 }
 
@@ -1755,6 +1774,11 @@ lz_build_shop()
     c.stat["revive"] = 30;
     c.stat["regen"] = 4;
     c.stat["hp"] = 25;
+    c = lz_class( "vampire", "Vampiro", "Vampiro: matar cura", ( 0.9, 0.1, 0.2 ), "powerup_on_red jugger_light powerup_on_caution" );
+    c.stat["melee"] = 60;
+    c.stat["speed"] = 8;
+    lz_class( "necro", "Necromante", "Necromante: almas e aliados", ( 0.6, 1, 0.6 ), "powerup_on" );
+    lz_build_ghouls();
 }
 
 lz_up( id, label, stat, step, max )
@@ -1802,6 +1826,15 @@ lz_stat( stat )
 
     if ( isdefined( self.lz_class ) && isdefined( self.lz_class.stat[stat] ) )
         n = n + self.lz_class.stat[stat];
+
+    if ( self lz_is( "vampire" ) && self lz_rage() )
+    {
+        if ( stat == "gun" || stat == "melee" )
+            n = n + 50;
+
+        if ( stat == "speed" )
+            n = n + 17;
+    }
 
     return n;
 }
@@ -1872,7 +1905,19 @@ lz_pick_class( id )
     if ( id == "trader" && first )
         self lz_add_money( 1000 );
 
+    if ( id == "necro" )
+    {
+        if ( first )
+            self lz_add_souls( 16 );
+
+        self iprintln( "^2Mate para juntar almas. ^7Mirar + direcional para baixo repete o ultimo aliado" );
+    }
+
+    if ( id == "vampire" )
+        self iprintln( "^1Matar cura. ^7Encha o sangue para entrar em frenesi" );
+
     self lz_class_label();
+    self lz_soul_hud();
 }
 
 // so entra arma que o mapa registrou e carregou; onde nao ha, a classe fica com o dano e a vida
@@ -2072,11 +2117,734 @@ lz_aura_guard( player, ent )
     ent delete();
 }
 
+// ---------------------------------------------------------------- vampiro e necromante
+
+lz_ghoul( id, name, cost, life, dmg, speed, delay, fx )
+{
+    g = spawnstruct();
+    g.id = id;
+    g.name = name;
+    g.cost = cost;
+    g.life = life;
+    g.dmg = dmg;
+    g.speed = speed;
+    g.delay = delay;
+    g.fx = fx;
+    level.lz.ghouls[id] = g;
+}
+
+lz_build_ghouls()
+{
+    lz = level.lz;
+    lz.ghouls = [];
+    lz.allies = [];
+    lz.soulmax = 100;
+    lz.pactcost = 40;
+    lz.wavecost = 20;
+    lz.bloodmax = 20;
+    //        id        nome          almas vida(s) dano% passo    pausa  luz
+    lz_ghoul( "servant", "Servo", 8, 45, 50, "run", 0.6, "powerup_on" );
+    lz_ghoul( "runner", "Corredor", 12, 40, 40, "sprint", 0.1, "powerup_on_caution" );
+    lz_ghoul( "bomb", "Explosivo", 12, 25, 200, "sprint", 0, "powerup_on_red" );
+    lz_ghoul( "bait", "Isca", 15, 10, 150, "run", 0, "powerup_on_caution" );
+    lz_ghoul( "healer", "Curandeiro", 20, 50, 25, "run", 0.6, "powerup_on_solo" );
+    lz_ghoul( "brute", "Brutamontes", 25, 60, 100, "run", 0.8, "powerup_on_red" );
+}
+
+lz_is( id )
+{
+    return isdefined( self.lz_class ) && self.lz_class.id == id;
+}
+
+lz_souls()
+{
+    if ( !isdefined( self.lz_soul ) )
+        self.lz_soul = 0;
+
+    return self.lz_soul;
+}
+
+lz_add_souls( n )
+{
+    n = self lz_souls() + n;
+
+    if ( n > level.lz.soulmax )
+        n = level.lz.soulmax;
+
+    self.lz_soul = lz_max( 0, n );
+    self lz_soul_hud();
+}
+
+// numero ao lado do nome da classe: almas do necromante ou sangue do vampiro
+lz_soul_hud()
+{
+    necro = self lz_is( "necro" );
+
+    if ( !necro && !self lz_is( "vampire" ) )
+    {
+        if ( isdefined( self.lz_shud ) )
+        {
+            self.lz_shud destroy();
+            self.lz_nhud destroy();
+            self.lz_shud = undefined;
+            self.lz_nhud = undefined;
+        }
+
+        return;
+    }
+
+    if ( !isdefined( self.lz_shud ) )
+    {
+        self.lz_shud = self lz_hud( 85, 22, 1.1, 2 );
+        self.lz_shud.alpha = 0.8;
+        self.lz_nhud = self lz_hud( 135, 22, 1.1, 2 );
+    }
+
+    text = "Almas";
+    n = self lz_souls();
+
+    if ( !necro )
+    {
+        text = "Sangue";
+        n = 0;
+
+        if ( isdefined( self.lz_blood ) )
+            n = self.lz_blood;
+
+        if ( self lz_rage() )
+        {
+            text = "FRENESI";
+            n = int( ( self.lz_rage_end - gettime() ) / 1000 );
+        }
+    }
+
+    lz_text( self.lz_shud, text );
+    lz_number( self.lz_nhud, n );
+}
+
+lz_rage()
+{
+    return isdefined( self.lz_rage_end ) && gettime() < self.lz_rage_end;
+}
+
+lz_heal( n )
+{
+    if ( !isalive( self ) || self.health <= 0 || self maps\mp\zombies\_zm_laststand::player_is_in_laststand() )
+        return;
+
+    h = self.health + n;
+
+    if ( h > self.maxhealth )
+        h = self.maxhealth;
+
+    if ( h > self.health )
+        self.health = h;
+}
+
+// roda no zumbi que acabou de morrer
+lz_on_kill()
+{
+    a = self.attacker;
+
+    if ( isdefined( self.lz_owner ) || !isdefined( a ) || !isplayer( a ) || !isdefined( a.lz_class ) )
+        return;
+
+    n = 1;
+    melee = isdefined( self.damagemod ) && self.damagemod == "MOD_MELEE";
+    head = isdefined( self.damagelocation ) && ( self.damagelocation == "head" || self.damagelocation == "helmet" );
+
+    if ( melee || head )
+        n = 2;
+
+    if ( a lz_is( "necro" ) )
+    {
+        // morte feita por aliado da dinheiro, mas nao da alma
+        if ( !isdefined( self.lz_byally ) )
+            a lz_add_souls( n );
+    }
+    else if ( a lz_is( "vampire" ) )
+    {
+        heal = 15;
+
+        if ( melee )
+            heal = 40;
+
+        if ( a lz_rage() )
+        {
+            a lz_heal( heal * 2 );
+            return;
+        }
+
+        a lz_heal( heal );
+
+        if ( !isdefined( a.lz_blood ) )
+            a.lz_blood = 0;
+
+        a.lz_blood = a.lz_blood + n;
+
+        if ( a.lz_blood >= level.lz.bloodmax )
+        {
+            a.lz_blood = 0;
+            a.lz_rage_end = gettime() + 12000;
+            a iprintlnbold( "^1FRENESI! ^7Mais dano, velocidade e cura" );
+        }
+
+        a lz_soul_hud();
+    }
+}
+
+// mantem o numero do frenesi andando
+lz_soul_loop()
+{
+    self endon( "disconnect" );
+    level endon( "end_game" );
+
+    for (;;)
+    {
+        wait 0.5;
+
+        if ( self lz_is( "vampire" ) )
+            self lz_soul_hud();
+    }
+}
+
+// pacto: gasta almas para nao cair
+lz_pact()
+{
+    if ( !self lz_is( "necro" ) || isdefined( self.lz_nopact ) || self lz_souls() < level.lz.pactcost )
+        return 0;
+
+    if ( self maps\mp\zombies\_zm_laststand::player_is_in_laststand() )
+        return 0;
+
+    self lz_add_souls( 0 - level.lz.pactcost );
+    self.health = self.maxhealth;
+    self.lz_pact_until = gettime() + 3000;
+    self iprintlnbold( "^2Pacto: suas almas te salvaram!" );
+    return 1;
+}
+
+lz_allies( owner )
+{
+    out = [];
+    keep = [];
+
+    foreach ( z in level.lz.allies )
+    {
+        if ( !isdefined( z ) || !isalive( z ) || isdefined( z.lz_end ) )
+            continue;
+
+        keep[keep.size] = z;
+
+        if ( !isdefined( owner ) || isdefined( z.lz_owner ) && z.lz_owner == owner )
+            out[out.size] = z;
+    }
+
+    level.lz.allies = keep;
+    return out;
+}
+
+lz_soul_use( id )
+{
+    if ( !self lz_is( "necro" ) )
+    {
+        self lz_msg( "escolha a classe Necromante" );
+        return;
+    }
+
+    if ( id == "pact" )
+    {
+        if ( isdefined( self.lz_nopact ) )
+            self.lz_nopact = undefined;
+        else
+            self.lz_nopact = 1;
+
+        return;
+    }
+
+    if ( !isalive( self ) || self maps\mp\zombies\_zm_laststand::player_is_in_laststand() || level.intermission )
+        return;
+
+    if ( id == "wave" )
+    {
+        if ( self lz_souls() < level.lz.wavecost )
+        {
+            self lz_msg( "faltam almas" );
+            return;
+        }
+
+        self lz_add_souls( 0 - level.lz.wavecost );
+        level thread lz_boom( self.origin, self, 380, 150 );
+        self lz_close_menu();
+        return;
+    }
+
+    if ( id == "back" )
+    {
+        foreach ( z in lz_allies( self ) )
+        {
+            z thread lz_ally_end();
+            self lz_add_souls( 4 );
+        }
+
+        return;
+    }
+
+    self thread lz_summon( id );
+}
+
+lz_summon( id )
+{
+    self endon( "disconnect" );
+    g = level.lz.ghouls[id];
+
+    if ( isdefined( self.lz_summoning ) )
+        return;
+
+    if ( self lz_souls() < g.cost )
+    {
+        self lz_msg( "faltam almas" );
+        return;
+    }
+
+    if ( isdefined( self.isonbus ) && self.isonbus )
+    {
+        self lz_msg( "desca do onibus primeiro" );
+        return;
+    }
+
+    mine = lz_allies( self );
+    all = lz_allies();
+
+    // o jogo so aguenta cerca de 30 zumbis; os aliados ocupam vagas
+    if ( mine.size >= 3 || all.size >= 6 )
+    {
+        self lz_msg( "limite de aliados: 3" );
+        return;
+    }
+
+    spawners = [];
+
+    if ( isdefined( level.zombie_spawners ) )
+    {
+        foreach ( s in level.zombie_spawners )
+        {
+            if ( isdefined( s ) && isdefined( s.script_forcespawn ) && s.script_forcespawn )
+                spawners[spawners.size] = s;
+        }
+    }
+
+    if ( spawners.size == 0 || getfreeactorcount() < 2 )
+    {
+        self lz_msg( "zumbis demais agora, tente ja ja" );
+        return;
+    }
+
+    self.lz_summoning = 1;
+    self.lz_last = id;
+    spot = self lz_ally_spot();
+    z = spawn_zombie( spawners[randomint( spawners.size )], "zombie" );
+    self.lz_summoning = undefined;
+
+    if ( !isdefined( z ) )
+    {
+        self lz_msg( "nao deu, tente de novo" );
+        return;
+    }
+
+    // marcado antes de o jogo comecar a cuidar dele (isso so acontece no fim do quadro)
+    z.lz_owner = self;
+    z.lz_kind = g;
+    z.ignore_enemy_count = 1;
+    z.ignore_round_spawn_failsafe = 1;
+    z.ignore_nuke = 1;
+    z.ignore_all_poi = 1;
+    z.cant_melee = 1;
+    z.custom_location = ::lz_ally_nothing;
+    level.lz.allies[level.lz.allies.size] = z;
+    self lz_add_souls( 0 - g.cost );
+    self lz_close_menu();
+    z thread lz_ally_think( self, g, spot );
+}
+
+// sem o aviso "risen" o jogo nunca manda este zumbi cacar jogadores
+lz_ally_nothing()
+{
+}
+
+lz_ally_spot()
+{
+    from = self.origin + ( 0, 0, 40 );
+    dir = anglestoforward( ( 0, self.angles[1], 0 ) );
+
+    foreach ( k in strtok( "75 -75", " " ) )
+    {
+        to = from + dir * int( k );
+
+        if ( !bullettracepassed( from, to, 0, self ) )
+            continue;
+
+        g = self groundpos( to );
+
+        if ( from[2] - g[2] < 90 )
+            return g;
+    }
+
+    return self.origin;
+}
+
+lz_ally_rises()
+{
+    if ( !isdefined( level.zombie_spawn_locations ) )
+        return 0;
+
+    foreach ( s in level.zombie_spawn_locations )
+    {
+        if ( isdefined( s.script_noteworthy ) && issubstr( s.script_noteworthy, "riser_location" ) )
+            return 1;
+    }
+
+    return 0;
+}
+
+lz_ally_rise_note()
+{
+    self endon( "death" );
+
+    for (;;)
+    {
+        self waittill( "rise_anim", note );
+
+        if ( isdefined( note ) && note == "end" )
+        {
+            self notify( "lz_up" );
+            return;
+        }
+    }
+}
+
+lz_ally_rise_max()
+{
+    self endon( "death" );
+    wait 4;
+    self notify( "lz_up" );
+}
+
+lz_ally_think( owner, g, spot )
+{
+    self endon( "death" );
+    self ghost();
+
+    for ( i = 0; i < 40 && !isdefined( self.zombie_init_done ); i++ )
+        wait 0.05;
+
+    self notify( "stop_find_flesh" );
+    self notify( "zombie_acquire_enemy" );
+    self.ignoreall = 1;
+    self.ignoreme = 1;
+    self.no_powerups = 1;
+    self.deathpoints_already_given = 1;
+    self.no_gib = 1;
+    self.goalradius = 32;
+    self disableaimassist();
+    self set_zombie_run_cycle( g.speed );
+    self forceteleport( spot, owner.angles );
+
+    if ( isdefined( level._effect["poltergeist"] ) )
+        playfx( level._effect["poltergeist"], spot );
+
+    wait 0.05;
+    self show();
+    self.create_eyes = 1;
+
+    if ( lz_ally_rises() )
+    {
+        self thread lz_ally_rise_note();
+        self thread lz_ally_rise_max();
+        self animscripted( self.origin, owner.angles, "zm_rise", 2 );
+        self waittill( "lz_up" );
+        self stopanimscripted();
+    }
+
+    fx = level._effect["powerup_on"];
+
+    if ( isdefined( level._effect[g.fx] ) )
+        fx = level._effect[g.fx];
+
+    ent = spawn( "script_model", self.origin + ( 0, 0, 4 ) );
+    ent setmodel( "tag_origin" );
+    ent linkto( self );
+    self.lz_light = ent;
+    level thread lz_ally_guard( self, ent );
+    wait 0.1;
+    playfxontag( fx, ent, "tag_origin" );
+    until = gettime() + g.life * 1000;
+
+    if ( g.id == "bait" )
+    {
+        self lz_ally_bait( owner, g );
+        return;
+    }
+
+    ready = 0;
+    beat = 0;
+
+    while ( gettime() < until && isdefined( owner ) && owner lz_is( "necro" ) && !level.intermission )
+    {
+        wait 0.2;
+        beat++;
+
+        if ( !isdefined( owner ) )
+            break;
+
+        // ficou para tras (porta, onibus, teleporte): volta para perto do dono
+        if ( distancesquared( self.origin, owner.origin ) > 2250000 && isalive( owner ) && !( isdefined( owner.isonbus ) && owner.isonbus ) )
+        {
+            self forceteleport( owner lz_ally_spot(), owner.angles );
+            wait 0.1;
+            continue;
+        }
+
+        if ( g.id == "healer" && self lz_ally_heal( owner, beat ) )
+            continue;
+
+        foe = self lz_ally_foe( owner );
+
+        if ( !isdefined( foe ) )
+        {
+            if ( distancesquared( self.origin, owner.origin ) > 16900 )
+                self setgoalpos( owner.origin );
+            else
+                self setgoalpos( self.origin );
+
+            continue;
+        }
+
+        if ( distancesquared( self.origin, foe.origin ) > 5625 )
+        {
+            self setgoalpos( foe.origin );
+            continue;
+        }
+
+        if ( g.id == "bomb" )
+        {
+            level thread lz_boom( self.origin, owner, 230, g.dmg );
+            break;
+        }
+
+        if ( gettime() < ready )
+            continue;
+
+        self lz_ally_hit( owner, g, foe );
+        ready = gettime() + int( g.delay * 1000 );
+    }
+
+    self thread lz_ally_end();
+}
+
+lz_foe_ok( z )
+{
+    if ( !isdefined( z ) || !isalive( z ) || isdefined( z.lz_owner ) )
+        return 0;
+
+    if ( isdefined( z.animname ) && z.animname != "zombie" )
+        return 1;
+
+    // quem ainda esta atras da janela nao da para alcancar
+    return isdefined( z.completed_emerging_into_playable_area ) && z.completed_emerging_into_playable_area;
+}
+
+lz_ally_foe( owner )
+{
+    best = undefined;
+    near = 0;
+
+    foreach ( z in get_round_enemy_array() )
+    {
+        if ( !lz_foe_ok( z ) || distancesquared( z.origin, owner.origin ) > 1440000 )
+            continue;
+
+        d = distancesquared( z.origin, self.origin );
+
+        // continua no mesmo alvo, a nao ser que apareca outro bem mais perto
+        if ( isdefined( self.lz_foe ) && self.lz_foe == z )
+            d = d / 2;
+
+        if ( !isdefined( best ) || d < near )
+        {
+            best = z;
+            near = d;
+        }
+    }
+
+    self.lz_foe = best;
+    return best;
+}
+
+lz_ally_hit( owner, g, foe )
+{
+    dir = vectortoangles( foe.origin - self.origin );
+    self animscripted( self.origin, ( 0, dir[1], 0 ), "zm_run_melee" );
+    wait 0.35;
+
+    if ( isdefined( owner ) )
+    {
+        dmg = int( level.zombie_health * g.dmg / 100 );
+
+        if ( g.id == "brute" )
+        {
+            foreach ( z in get_round_enemy_array() )
+            {
+                if ( lz_foe_ok( z ) && distancesquared( z.origin, self.origin ) < 19600 )
+                    lz_strike( z, owner, dmg );
+            }
+        }
+        else if ( lz_foe_ok( foe ) && distancesquared( foe.origin, self.origin ) < 12100 )
+            lz_strike( foe, owner, dmg );
+    }
+
+    wait 0.35;
+    self stopanimscripted();
+}
+
+lz_strike( z, owner, dmg )
+{
+    z.lz_byally = 1;
+    z dodamage( lz_max( 1, dmg ), z.origin, owner );
+
+    if ( isdefined( z ) && isalive( z ) )
+        z.lz_byally = undefined;
+}
+
+lz_boom( pos, owner, radius, pct )
+{
+    if ( isdefined( level._effect["def_explosion"] ) )
+        playfx( level._effect["def_explosion"], pos );
+    else if ( isdefined( level._effect["poltergeist"] ) )
+        playfx( level._effect["poltergeist"], pos );
+
+    playsoundatposition( "zmb_hellhound_explode", pos );
+    earthquake( 0.4, 0.6, pos, 600 );
+    dmg = int( level.zombie_health * pct / 100 );
+    n = 0;
+
+    foreach ( z in get_round_enemy_array() )
+    {
+        if ( !isdefined( owner ) || !lz_foe_ok( z ) || distancesquared( z.origin, pos ) > radius * radius )
+            continue;
+
+        lz_strike( z, owner, dmg );
+        n++;
+
+        if ( n % 4 == 0 )
+            wait 0.05;
+    }
+}
+
+// cura quem esta perto e corre para levantar quem caiu
+lz_ally_heal( owner, beat )
+{
+    down = undefined;
+
+    foreach ( p in get_players() )
+    {
+        if ( p maps\mp\zombies\_zm_laststand::player_is_in_laststand() )
+        {
+            if ( isdefined( p.revivetrigger ) && distancesquared( p.origin, owner.origin ) < 2250000 )
+                down = p;
+        }
+        else if ( beat % 5 == 0 && distancesquared( p.origin, self.origin ) < 90000 )
+            p lz_heal( 10 );
+    }
+
+    if ( !isdefined( down ) )
+    {
+        self.lz_help = undefined;
+        return 0;
+    }
+
+    if ( distancesquared( down.origin, self.origin ) > 8100 )
+    {
+        self setgoalpos( down.origin );
+        self.lz_help = undefined;
+        return 1;
+    }
+
+    self setgoalpos( self.origin );
+
+    if ( !isdefined( self.lz_help ) )
+        self.lz_help = gettime() + 2500;
+
+    if ( gettime() >= self.lz_help )
+    {
+        self.lz_help = undefined;
+        down thread maps\mp\zombies\_zm_laststand::auto_revive( owner );
+        wait 1;
+    }
+
+    return 1;
+}
+
+// parado, chama os zumbis (igual ao macaco do jogo) e explode no fim
+lz_ally_bait( owner, g )
+{
+    self setgoalpos( self.origin );
+    poi = spawn( "script_origin", self.origin );
+    self.lz_poi = poi;
+    poi create_zombie_point_of_interest( 1200, 30, 10000 );
+    level thread lz_ally_guard( self, poi );
+    until = gettime() + g.life * 1000;
+
+    while ( gettime() < until && isdefined( owner ) && owner lz_is( "necro" ) && !level.intermission )
+        wait 0.2;
+
+    level thread lz_boom( self.origin, owner, 260, g.dmg );
+    self thread lz_ally_end();
+}
+
+// a luz e a isca somem junto com o aliado, seja qual for o motivo
+lz_ally_guard( z, ent )
+{
+    while ( isdefined( z ) && isalive( z ) )
+        wait 0.1;
+
+    if ( isdefined( ent ) )
+        ent delete();
+}
+
+lz_ally_end()
+{
+    if ( isdefined( self.lz_end ) || !isalive( self ) )
+        return;
+
+    self.lz_end = 1;
+    self.marked_for_death = 1;
+
+    if ( isdefined( level._effect["poltergeist"] ) )
+        playfx( level._effect["poltergeist"], self.origin );
+
+    self dodamage( self.health + 666, self.origin );
+}
+
+lz_soul_items()
+{
+    lz_menu( "necro", "NECROMANTE" );
+    lz_item( "soul", "Servo: luta do seu lado", "servant", 8 );
+    lz_item( "soul", "Corredor: rapido, bate sem parar", "runner", 12 );
+    lz_item( "soul", "Explosivo: corre e explode", "bomb", 12 );
+    lz_item( "soul", "Isca: atrai todos e explode", "bait", 15 );
+    lz_item( "soul", "Curandeiro: cura e levanta", "healer", 20 );
+    lz_item( "soul", "Brutamontes: acerta varios", "brute", 25 );
+    lz_item( "soul", "Onda de almas em volta de mim", "wave", 20 );
+    lz_item( "soul", "Pacto: 40 almas te salvam", "pact" );
+    lz_item( "soul", "Dispensar aliados (+4 cada)", "back" );
+}
+
 lz_shop_items()
 {
     lz_menu( "class", "CLASSES" );
 
-    foreach ( id in strtok( "shooter strong fast trader medic", " " ) )
+    foreach ( id in strtok( "shooter strong fast trader medic vampire necro", " " ) )
         lz_item( "class", level.lz.classes[id].label, id );
 
     lz_item( "myaura", "Mostrar minha aura" );
@@ -2085,10 +2853,12 @@ lz_shop_items()
     foreach ( id in strtok( "gun melee attack speed sprint jump hp regen revive money", " " ) )
         lz_item( "up", level.lz.ups[id].label, id );
 
+    lz_soul_items();
     lz_bank_items();
     // tela inicial de quem nao e o dono da partida
     lz_menu( "shop", "LEVE ZOMBIES" );
     lz_item( "sub", "Escolher classe", "class" );
+    lz_item( "sub", "Necromante: usar almas", "necro" );
     lz_item( "sub", "Comprar upgrades", "ups" );
     lz_item( "sub", "Banco", "bank" );
     lz_bus_items();
@@ -2134,6 +2904,7 @@ lz_build_menus()
 
     lz_menu( "main", "LEVE ZOMBIES" );
     lz_item( "sub", "Escolher classe", "class" );
+    lz_item( "sub", "Necromante: usar almas", "necro" );
     lz_item( "sub", "Comprar upgrades", "ups" );
     lz_item( "sub", "Banco", "bank" );
     lz_bus_items();
@@ -2417,6 +3188,12 @@ lz_purge()
             lz_text( p.lz_chud, p.lz_class.name );
         }
 
+        if ( isdefined( p.lz_shud ) )
+        {
+            lz_forget( p.lz_shud );
+            p lz_soul_hud();
+        }
+
         if ( !isdefined( p.lz_bg ) )
             continue;
 
@@ -2511,6 +3288,17 @@ lz_draw()
             else
                 lz_text( self.lz_vals[i], "$" + level.lz.classprice );
         }
+        else if ( it.type == "soul" )
+        {
+            if ( isdefined( it.b ) )
+                lz_text( self.lz_vals[i], it.b + " almas" );
+            else if ( it.a == "back" )
+                lz_text( self.lz_vals[i], "" );
+            else if ( isdefined( self.lz_nopact ) )
+                lz_text( self.lz_vals[i], "NAO" );
+            else
+                lz_text( self.lz_vals[i], "SIM" );
+        }
         else if ( it.type == "myaura" )
         {
             if ( isdefined( self.lz_noaura ) )
@@ -2551,6 +3339,16 @@ lz_menu_loop()
                 self lz_open_menu();
 
                 while ( self meleebuttonpressed() )
+                    wait 0.05;
+            }
+            else if ( self lz_is( "necro" ) && self adsbuttonpressed() && self actionslottwobuttonpressed() )
+            {
+                if ( !isdefined( self.lz_last ) )
+                    self.lz_last = "servant";
+
+                self lz_soul_use( self.lz_last );
+
+                while ( self actionslottwobuttonpressed() )
                     wait 0.05;
             }
 
@@ -2700,6 +3498,12 @@ lz_select( it )
     if ( it.type == "class" )
     {
         self lz_pick_class( it.a );
+        return;
+    }
+
+    if ( it.type == "soul" )
+    {
+        self lz_soul_use( it.a );
         return;
     }
 
