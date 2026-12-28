@@ -118,11 +118,15 @@ lz_build_options()
     lz_toggle( "boxstay", "Caixa nunca muda de lugar" );
     lz_opt( "drops", "Power-ups por round", lz_list( "0 4 10 20" ), 4 );
     lz_opt( "time", "Velocidade do jogo (%)", lz_list( "50 75 100 125 150 200" ), 100 );
+    lz_toggle( "aura", "Aura das classes" );
     lz_opt( "who", "Aplicar em", lz_list( "0 1" ), 1, strtok( "SO EU,TODOS", "," ) );
 
     // ja comeca sem os bichos e sem a nevoa
     lz_put( "nodenizen", 1 );
     lz_put( "nofog", 1 );
+    level.lz.opt["aura"].normal = 1;
+    lz_put( "aura", 1 );
+    lz_build_shop();
 }
 
 lz_v( id )
@@ -154,7 +158,7 @@ lz_reset()
 // as escolhas ficam guardadas entre partidas ate desligar ou fechar o jogo
 lz_save()
 {
-    s = "v1";
+    s = "v2";
 
     for ( i = 0; i < level.lz.order.size; i++ )
         s = s + "," + level.lz.opt[level.lz.order[i]].idx;
@@ -171,7 +175,7 @@ lz_load()
 
     parts = strtok( s, "," );
 
-    if ( parts[0] != "v1" || parts.size != level.lz.order.size + 1 )
+    if ( parts[0] != "v2" || parts.size != level.lz.order.size + 1 )
         return;
 
     for ( i = 0; i < level.lz.order.size; i++ )
@@ -483,18 +487,29 @@ lz_player_damage( einflictor, eattacker, idamage, idflags, smeansofdeath, sweapo
 
 lz_actor_damage( inflictor, attacker, damage, flags, meansofdeath, weapon, vpoint, vdir, shitloc, psoffsettime, boneindex )
 {
-    if ( isdefined( attacker ) && isplayer( attacker ) && isdefined( damage ) && damage > 0 && lz_on( attacker ) && !( isdefined( self.team ) && self.team == attacker.team ) )
+    if ( isdefined( attacker ) && isplayer( attacker ) && isdefined( damage ) && damage > 0 && !( isdefined( self.team ) && self.team == attacker.team ) )
     {
-        if ( lz_v( "onehit" ) )
+        on = lz_on( attacker );
+        melee = isdefined( meansofdeath ) && meansofdeath == "MOD_MELEE";
+
+        if ( on && lz_v( "onehit" ) )
             damage = self.health + 1000;
         else
         {
-            pct = lz_v( "dmg" );
+            if ( melee )
+                pct = attacker lz_stat( "melee" );
+            else
+                pct = attacker lz_stat( "gun" );
 
-            if ( isdefined( meansofdeath ) && meansofdeath == "MOD_MELEE" )
-                pct = lz_v( "melee" );
-            else if ( isdefined( shitloc ) && ( shitloc == "head" || shitloc == "helmet" ) )
-                pct = pct * lz_v( "head" ) / 100;
+            if ( on && melee )
+                pct = pct * lz_v( "melee" ) / 100;
+            else if ( on )
+            {
+                pct = pct * lz_v( "dmg" ) / 100;
+
+                if ( isdefined( shitloc ) && ( shitloc == "head" || shitloc == "helmet" ) )
+                    pct = pct * lz_v( "head" ) / 100;
+            }
 
             if ( pct != 100 )
                 damage = lz_max( 1, int( damage * pct / 100 ) );
@@ -510,15 +525,23 @@ lz_points( player, zombie_team, points )
     if ( isdefined( level.lz.point_func ) )
         level [[ level.lz.point_func ]]( player, zombie_team, points );
 
-    if ( !isdefined( player ) || !isdefined( points ) || !lz_on( player ) )
+    if ( !isdefined( player ) || !isdefined( points ) )
         return;
 
-    pct = lz_v( "points" );
+    pct = player lz_stat( "money" );
+
+    if ( lz_on( player ) )
+        pct = pct * lz_v( "points" ) / 100;
 
     if ( pct == 100 )
         return;
 
-    extra = int( points * ( pct - 100 ) / 500 ) * 5;
+    if ( !isdefined( player.lz_rest ) )
+        player.lz_rest = 0;
+
+    player.lz_rest = player.lz_rest + points * ( pct - 100 ) / 100;
+    extra = int( player.lz_rest / 10 ) * 10;
+    player.lz_rest = player.lz_rest - extra;
     player lz_add_money( extra );
 }
 
@@ -542,6 +565,9 @@ lz_max_zombies( max )
 lz_area_check()
 {
     if ( lz_on( self ) && ( lz_v( "god" ) || lz_v( "jump" ) > 39 || lz_v( "grav" ) < 800 || isdefined( self.lz_fly ) ) )
+        return 0;
+
+    if ( self lz_jump_height() > 39 )
         return 0;
 
     if ( isdefined( level.lz.area_func ) )
@@ -616,11 +642,17 @@ lz_player_init()
     self thread lz_player_loop();
     self thread lz_jump_loop();
 
-    if ( self ishost() )
+    self thread lz_aura_loop();
+    self thread lz_revive_loop();
+    self thread lz_respawn_loop();
+    self thread lz_menu_loop();
+
+    if ( !self ishost() )
+        self iprintlnbold( "^2Classes e upgrades: ^7segure ^3[{+speed_throw}] ^7e aperte ^3[{+melee}]" );
+    else
     {
-        self thread lz_menu_loop();
         self thread lz_counter_loop();
-        self iprintlnbold( "^2LEVE ZOMBIES 1.1 ^7pronto!  Segure ^3[{+speed_throw}] ^7e aperte ^3[{+melee}]" );
+        self iprintlnbold( "^2LEVE ZOMBIES 1.2 ^7pronto!  Segure ^3[{+speed_throw}] ^7e aperte ^3[{+melee}]" );
     }
 }
 
@@ -651,9 +683,14 @@ lz_player_loop()
             continue;
 
         // cada bloco devolve ao normal uma vez quando a opcao e desligada
-        if ( on && lz_v( "speed" ) != 100 && !down )
+        speed = self lz_stat( "speed" );
+
+        if ( on )
+            speed = speed * lz_v( "speed" ) / 100;
+
+        if ( speed != 100 && !down )
         {
-            self setmovespeedscale( lz_v( "speed" ) / 100 );
+            self setmovespeedscale( speed / 100 );
             self.lz_speed = 1;
         }
         else if ( isdefined( self.lz_speed ) )
@@ -662,21 +699,23 @@ lz_player_loop()
             self.lz_speed = undefined;
         }
 
-        if ( on && lz_v( "hp" ) > 0 && !down )
-        {
-            if ( self.maxhealth != lz_v( "hp" ) )
-            {
-                self setmaxhealth( lz_v( "hp" ) );
-                self.health = self.maxhealth;
-            }
+        if ( !down )
+            self lz_health();
 
-            self.lz_hp = 1;
-        }
-        else if ( isdefined( self.lz_hp ) && !down )
+        sprint = 4 + self lz_stat( "sprint" );
+
+        if ( sprint != 4 )
         {
-            self maps\mp\zombies\_zm_perks::perk_set_max_health_if_jugg( "jugg_upgrade", 0, 1 );
-            self.lz_hp = undefined;
+            self setsprintduration( sprint );
+            self.lz_stam = 1;
         }
+        else if ( isdefined( self.lz_stam ) )
+        {
+            self setsprintduration( 4 );
+            self.lz_stam = undefined;
+        }
+
+        self lz_attack_perks();
 
         if ( on && lz_v( "ignore" ) )
         {
@@ -720,6 +759,56 @@ lz_player_loop()
     }
 }
 
+// vida: a opcao do host troca a base; upgrade e classe somam por cima
+lz_health()
+{
+    bonus = self lz_stat( "hp" );
+    custom = 0;
+
+    if ( lz_on( self ) )
+        custom = lz_v( "hp" );
+
+    if ( custom > 0 || bonus > 0 )
+    {
+        want = custom;
+
+        if ( custom == 0 )
+        {
+            want = 100;
+
+            if ( self hasperk( "specialty_armorvest" ) )
+                want = level.zombie_vars["zombie_perk_juggernaut_health"];
+        }
+
+        want = want + bonus;
+
+        if ( self.maxhealth != want )
+        {
+            self setmaxhealth( want );
+            self.health = self.maxhealth;
+        }
+
+        self.lz_hp = 1;
+    }
+    else if ( isdefined( self.lz_hp ) )
+    {
+        self maps\mp\zombies\_zm_perks::perk_set_max_health_if_jugg( "jugg_upgrade", 0, 1 );
+        self.lz_hp = undefined;
+    }
+
+    heal = self lz_stat( "regen" );
+
+    if ( heal > 0 && self.health > 0 && self.health < self.maxhealth )
+    {
+        h = self.health + heal;
+
+        if ( h > self.maxhealth )
+            h = self.maxhealth;
+
+        self.health = h;
+    }
+}
+
 lz_client_view( on )
 {
     third = on && lz_v( "third" );
@@ -751,6 +840,16 @@ lz_ammo( mode )
         self setweaponammostock( w, weaponmaxammo( w ) );
 }
 
+lz_jump_height()
+{
+    h = 39;
+
+    if ( lz_on( self ) )
+        h = lz_v( "jump" );
+
+    return h + self lz_stat( "jump" );
+}
+
 lz_jump_loop()
 {
     self endon( "disconnect" );
@@ -761,7 +860,7 @@ lz_jump_loop()
     {
         wait 0.05;
 
-        if ( !isalive( self ) || !lz_on( self ) || lz_v( "jump" ) <= 39 || isdefined( self.lz_fly ) )
+        if ( !isalive( self ) || self lz_jump_height() <= 39 || isdefined( self.lz_fly ) )
         {
             ground = 0;
             continue;
@@ -774,7 +873,7 @@ lz_jump_loop()
             v = self getvelocity();
 
             if ( v[2] > 0 )
-                self setvelocity( ( v[0], v[1], sqrt( 2 * lz_v( "grav" ) * lz_v( "jump" ) ) ) );
+                self setvelocity( ( v[0], v[1], sqrt( 2 * lz_v( "grav" ) * self lz_jump_height() ) ) );
         }
 
         ground = now;
@@ -1138,7 +1237,7 @@ lz_perk_give( p )
 
 lz_perk_take( p )
 {
-    if ( !self hasperk( p ) )
+    if ( !self hasperk( p ) || self lz_from_upgrade( p ) )
         return;
 
     // "nao perder perks" faria o jogo recusar a retirada
@@ -1212,6 +1311,377 @@ lz_perk_flip( p )
     }
 }
 
+// ---------------------------------------------------------------- classes e upgrades
+
+lz_build_shop()
+{
+    lz = level.lz;
+    lz.price = lz_list( "1000 2000 3500 5500 8000" );
+    lz.classprice = 2500;
+    lz.ups = [];
+    lz.classes = [];
+    //      id        texto                          atributo  por nivel  niveis
+    lz_up( "gun", "Dano do tiro (+20%)", "gun", 20, 5 );
+    lz_up( "melee", "Dano corpo a corpo (+40%)", "melee", 40, 5 );
+    lz_up( "attack", "Velocidade de ataque", "attack", 1, 3 );
+    lz_up( "speed", "Velocidade (+6%)", "speed", 6, 5 );
+    lz_up( "sprint", "Folego (+2s correndo)", "sprint", 2, 5 );
+    lz_up( "jump", "Pulo mais alto", "jump", 12, 5 );
+    lz_up( "hp", "Vida maxima (+25)", "hp", 25, 5 );
+    lz_up( "regen", "Minha recuperacao", "regen", 2, 5 );
+    lz_up( "revive", "Levantar amigo rapido", "revive", 14, 5 );
+    lz_up( "money", "Dinheiro ganho (+15%)", "money", 15, 5 );
+
+    c = lz_class( "shooter", "Atirador", "Atirador: tiro +30%", ( 0.4, 0.7, 1 ), "powerup_on_solo" );
+    c.stat["gun"] = 30;
+    c = lz_class( "strong", "Forte", "Forte: corpo a corpo e vida", ( 1, 0.4, 0.3 ), "powerup_on_red jugger_light" );
+    c.stat["melee"] = 150;
+    c.stat["hp"] = 50;
+    c = lz_class( "fast", "Rapido", "Rapido: anda e corre mais", ( 1, 0.9, 0.3 ), "marathon_light sleight_light" );
+    c.stat["speed"] = 15;
+    c.stat["sprint"] = 6;
+    c = lz_class( "trader", "Mercador", "Mercador: dinheiro +30%", ( 1, 0.65, 0.1 ), "powerup_on_caution" );
+    c.stat["money"] = 30;
+    c = lz_class( "medic", "Medico", "Medico: cura e levanta rapido", ( 0.4, 1, 0.5 ), "powerup_on" );
+    c.stat["revive"] = 30;
+    c.stat["regen"] = 4;
+    c.stat["hp"] = 25;
+}
+
+lz_up( id, label, stat, step, max )
+{
+    u = spawnstruct();
+    u.id = id;
+    u.label = label;
+    u.stat = stat;
+    u.step = step;
+    u.max = max;
+    level.lz.ups[id] = u;
+}
+
+lz_class( id, name, label, color, fx )
+{
+    c = spawnstruct();
+    c.id = id;
+    c.name = name;
+    c.label = label;
+    c.color = color;
+    c.fx = strtok( fx, " " );
+    c.stat = [];
+    level.lz.classes[id] = c;
+    return c;
+}
+
+lz_level( id )
+{
+    if ( isdefined( self.lz_ups ) && isdefined( self.lz_ups[id] ) )
+        return self.lz_ups[id];
+
+    return 0;
+}
+
+// soma da classe com os upgrades; dano, velocidade e dinheiro partem de 100%
+lz_stat( stat )
+{
+    n = 0;
+
+    if ( stat == "gun" || stat == "melee" || stat == "speed" || stat == "money" )
+        n = 100;
+
+    if ( isdefined( level.lz.ups[stat] ) )
+        n = n + self lz_level( stat ) * level.lz.ups[stat].step;
+
+    if ( isdefined( self.lz_class ) && isdefined( self.lz_class.stat[stat] ) )
+        n = n + self.lz_class.stat[stat];
+
+    return n;
+}
+
+lz_pay( cost )
+{
+    if ( self.score < cost )
+    {
+        self lz_msg( "^1dinheiro insuficiente" );
+        return 0;
+    }
+
+    self maps\mp\zombies\_zm_score::minus_to_player_score( cost, 1 );
+    return 1;
+}
+
+lz_buy( id )
+{
+    u = level.lz.ups[id];
+    n = self lz_level( id );
+
+    if ( n >= u.max )
+    {
+        self lz_msg( "ja esta no maximo" );
+        return;
+    }
+
+    if ( !self lz_pay( level.lz.price[n] ) )
+        return;
+
+    if ( !isdefined( self.lz_ups ) )
+        self.lz_ups = [];
+
+    self.lz_ups[id] = n + 1;
+
+    if ( id == "attack" )
+    {
+        if ( n == 0 )
+            self lz_msg( "troca de arma e faca mais rapidas" );
+        else if ( n == 1 )
+            self lz_msg( "recarga mais rapida" );
+        else
+            self lz_msg( "tiro mais rapido" );
+    }
+    else
+        self lz_msg( "upgrade comprado" );
+}
+
+// a primeira escolha e gratis; trocar depois custa dinheiro
+lz_pick_class( id )
+{
+    c = level.lz.classes[id];
+
+    if ( isdefined( self.lz_class ) && self.lz_class.id == id )
+        return;
+
+    first = !isdefined( self.lz_class );
+
+    if ( !first && !self lz_pay( level.lz.classprice ) )
+        return;
+
+    self.lz_class = c;
+    self iprintlnbold( "^3Classe: ^7" + c.name );
+
+    if ( id == "strong" )
+        self lz_strong_weapon();
+
+    if ( id == "trader" && first )
+        self lz_add_money( 1000 );
+
+    self lz_class_label();
+}
+
+// so entra arma que o mapa registrou e carregou; onde nao ha, a classe fica com o dano e a vida
+lz_strong_weapon()
+{
+    if ( !isdefined( level._melee_weapons ) || self maps\mp\zombies\_zm_laststand::player_is_in_laststand() )
+        return;
+
+    best = undefined;
+
+    foreach ( m in level._melee_weapons )
+    {
+        if ( m.weapon_name == "tazer_knuckles_zm" || m.weapon_name == "bowie_knife_zm" && !isdefined( best ) )
+            best = m.weapon_name;
+    }
+
+    if ( !isdefined( best ) || self hasweapon( best ) )
+        return;
+
+    old = self get_player_melee_weapon();
+
+    if ( isdefined( old ) && self hasweapon( old ) )
+        self takeweapon( old );
+
+    self giveweapon( best );
+    self set_player_melee_weapon( best );
+}
+
+lz_respawn_loop()
+{
+    self endon( "disconnect" );
+
+    for (;;)
+    {
+        self waittill( "spawned_player" );
+        wait 1;
+
+        if ( isdefined( self.lz_class ) && self.lz_class.id == "strong" )
+            self lz_strong_weapon();
+    }
+}
+
+lz_class_label()
+{
+    if ( !isdefined( self.lz_chud ) )
+    {
+        self.lz_chud = self lz_hud( 10, 22, 1.1, 2 );
+        self.lz_chud.alpha = 0.8;
+    }
+
+    self.lz_chud.color = self.lz_class.color;
+    lz_text( self.lz_chud, self.lz_class.name );
+}
+
+lz_from_upgrade( p )
+{
+    if ( p == "specialty_fastreload" )
+        need = 2;
+    else if ( p == "specialty_rof" )
+        need = 3;
+    else
+        return 0;
+
+    // comprado na maquina tambem: ai o jogo cuida
+    if ( isdefined( self.perks_active ) && isinarray( self.perks_active, p ) )
+        return 0;
+
+    return self lz_level( "attack" ) >= need;
+}
+
+// quem cai perde os perks da maquina, mas nao o que comprou aqui
+lz_attack_perks()
+{
+    n = self lz_level( "attack" );
+
+    if ( n >= 1 )
+    {
+        self lz_ensure( "specialty_fastweaponswitch" );
+        self lz_ensure( "specialty_fastmeleerecovery" );
+    }
+
+    if ( n >= 2 )
+        self lz_ensure( "specialty_fastreload" );
+
+    if ( n >= 3 )
+        self lz_ensure( "specialty_rof" );
+}
+
+lz_ensure( p )
+{
+    if ( !self hasperk( p ) )
+        self setperk( p );
+}
+
+// quando o tempo reduzido acaba, usa o levantar automatico do proprio jogo
+lz_revive_loop()
+{
+    self endon( "disconnect" );
+    level endon( "end_game" );
+    t = 0;
+    last = undefined;
+
+    for (;;)
+    {
+        wait 0.1;
+        cut = self lz_stat( "revive" );
+        target = undefined;
+
+        if ( cut > 0 && isalive( self ) )
+        {
+            foreach ( p in get_players() )
+            {
+                if ( p != self && isdefined( p.revivetrigger ) && isdefined( p.revivetrigger.beingrevived ) && p.revivetrigger.beingrevived == 1 && self maps\mp\zombies\_zm_laststand::is_reviving( p ) )
+                    target = p;
+            }
+        }
+
+        if ( !isdefined( target ) || !isdefined( last ) || last != target )
+            t = 0;
+
+        last = target;
+
+        if ( !isdefined( target ) )
+            continue;
+
+        t = t + 0.1;
+        need = 3;
+
+        if ( self hasperk( "specialty_quickrevive" ) )
+            need = 1.5;
+
+        if ( cut > 90 )
+            cut = 90;
+
+        if ( t >= need * ( 100 - cut ) / 100 )
+        {
+            target thread maps\mp\zombies\_zm_laststand::auto_revive( self );
+            last = undefined;
+            wait 1;
+        }
+    }
+}
+
+// brilho nos pes, com efeitos que o mapa ja carregou
+lz_aura_loop()
+{
+    self endon( "disconnect" );
+    shown = "";
+
+    for (;;)
+    {
+        wait 0.5;
+        want = "";
+
+        if ( isdefined( self.lz_class ) && lz_v( "aura" ) && !isdefined( self.lz_noaura ) && isalive( self ) && self.sessionstate == "playing" && !level.intermission && !self maps\mp\zombies\_zm_laststand::player_is_in_laststand() )
+            want = self.lz_class.id;
+
+        if ( want == shown )
+            continue;
+
+        if ( isdefined( self.lz_aura ) )
+            self.lz_aura delete();
+
+        self.lz_aura = undefined;
+        shown = want;
+
+        if ( want == "" )
+            continue;
+
+        fx = undefined;
+
+        foreach ( name in self.lz_class.fx )
+        {
+            if ( !isdefined( fx ) && isdefined( level._effect[name] ) )
+                fx = level._effect[name];
+        }
+
+        if ( !isdefined( fx ) )
+            fx = level._effect["powerup_on"];
+
+        ent = spawn( "script_model", self.origin + ( 0, 0, 4 ) );
+        ent setmodel( "tag_origin" );
+        ent linkto( self );
+        self.lz_aura = ent;
+        level thread lz_aura_guard( self, ent );
+        wait 0.1;
+
+        if ( isdefined( ent ) )
+            playfxontag( fx, ent, "tag_origin" );
+    }
+}
+
+lz_aura_guard( player, ent )
+{
+    ent endon( "death" );
+    player waittill( "disconnect" );
+    ent delete();
+}
+
+lz_shop_items()
+{
+    lz_menu( "class", "CLASSES" );
+
+    foreach ( id in strtok( "shooter strong fast trader medic", " " ) )
+        lz_item( "class", level.lz.classes[id].label, id );
+
+    lz_item( "myaura", "Mostrar minha aura" );
+    lz_menu( "ups", "UPGRADES" );
+
+    foreach ( id in strtok( "gun melee attack speed sprint jump hp regen revive money", " " ) )
+        lz_item( "up", level.lz.ups[id].label, id );
+
+    // tela inicial de quem nao e o dono da partida
+    lz_menu( "shop", "CLASSES E UPGRADES" );
+    lz_item( "sub", "Escolher classe", "class" );
+    lz_item( "sub", "Comprar upgrades", "ups" );
+}
+
 // ---------------------------------------------------------------- menus
 
 lz_menu( id, title )
@@ -1220,8 +1690,6 @@ lz_menu( id, title )
     m.id = id;
     m.title = title;
     m.items = [];
-    m.cur = 0;
-    m.top = 0;
     level.lz.menus[id] = m;
     level.lz.build = m;
 }
@@ -1250,7 +1718,11 @@ lz_build_menus()
     level.lz.menus = [];
     level.lz.perks = lz_find_perks();
 
+    lz_shop_items();
+
     lz_menu( "main", "LEVE ZOMBIES" );
+    lz_item( "sub", "Escolher classe", "class" );
+    lz_item( "sub", "Comprar upgrades", "ups" );
     lz_item( "sub", "Perfis prontos", "prof" );
     lz_item( "sub", "Jogador", "player" );
     lz_item( "sub", "Armas e dano", "gun" );
@@ -1260,7 +1732,7 @@ lz_build_menus()
     lz_item( "sub", "Mapa e nevoa", "map" );
     lz_item( "sub", "Soltar power-up", "drop" );
     lz_item( "sub", "Teleporte e voo", "tele" );
-    lz_opts( "who" );
+    lz_opts( "aura who" );
 
     lz_menu( "prof", "PERFIS PRONTOS" );
     lz_item( "act", "Relax (so mais facil)", "profile", 1 );
@@ -1416,7 +1888,14 @@ lz_hud( x, y, scale, sort )
 lz_open_menu()
 {
     self.lz_open = 1;
-    self.lz_cur = level.lz.menus["main"];
+    self.lz_cur = level.lz.menus["shop"];
+
+    if ( self ishost() )
+        self.lz_cur = level.lz.menus["main"];
+
+    // posicao na lista e de cada jogador
+    self.lz_ci = [];
+    self.lz_ti = [];
     self.lz_path = [];
     self.lz_rows = [];
     self.lz_vals = [];
@@ -1497,38 +1976,69 @@ lz_forget( h )
     h.lz_n = undefined;
 }
 
-lz_draw()
+lz_pos( m )
 {
-    if ( level.lz.seen_n > 70 )
+    if ( isdefined( self.lz_ci[m.id] ) )
+        return self.lz_ci[m.id];
+
+    return 0;
+}
+
+// a limpeza apaga o texto de todos os jogadores, entao todos precisam redesenhar
+lz_purge()
+{
+    level.lz.anchor clearalltextafterhudelem();
+    level.lz.seen = [];
+    level.lz.seen_n = 0;
+
+    foreach ( p in get_players() )
     {
-        level.lz.anchor clearalltextafterhudelem();
-        level.lz.seen = [];
-        level.lz.seen_n = 0;
-        lz_forget( self.lz_title );
-        lz_forget( self.lz_hint );
+        if ( isdefined( p.lz_chud ) )
+        {
+            lz_forget( p.lz_chud );
+            lz_text( p.lz_chud, p.lz_class.name );
+        }
+
+        if ( !isdefined( p.lz_bg ) )
+            continue;
+
+        lz_forget( p.lz_title );
+        lz_forget( p.lz_hint );
 
         for ( i = 0; i < 7; i++ )
         {
-            lz_forget( self.lz_rows[i] );
-            lz_forget( self.lz_vals[i] );
+            lz_forget( p.lz_rows[i] );
+            lz_forget( p.lz_vals[i] );
         }
     }
+}
+
+lz_draw()
+{
+    if ( level.lz.seen_n > 70 )
+        lz_purge();
 
     m = self.lz_cur;
+    cur = self lz_pos( m );
+    top = 0;
 
-    if ( m.cur < m.top )
-        m.top = m.cur;
+    if ( isdefined( self.lz_ti[m.id] ) )
+        top = self.lz_ti[m.id];
 
-    if ( m.cur > m.top + 6 )
-        m.top = m.cur - 6;
+    if ( cur < top )
+        top = cur;
 
+    if ( cur > top + 6 )
+        top = cur - 6;
+
+    self.lz_ti[m.id] = top;
     lz_text( self.lz_title, m.title );
     lz_text( self.lz_hint, "[{+actionslot 1}][{+actionslot 2}] mover  [{+actionslot 3}][{+actionslot 4}] mudar  [{+gostand}] ok  [{+melee}] voltar" );
-    self.lz_bar.y = 64 + ( m.cur - m.top ) * 17;
+    self.lz_bar.y = 64 + ( cur - top ) * 17;
 
     for ( i = 0; i < 7; i++ )
     {
-        it = m.items[m.top + i];
+        it = m.items[top + i];
 
         if ( !isdefined( it ) )
         {
@@ -1554,6 +2064,32 @@ lz_draw()
                 lz_text( self.lz_vals[i], "SIM" );
             else
                 lz_text( self.lz_vals[i], "NAO" );
+        }
+        else if ( it.type == "up" )
+        {
+            n = self lz_level( it.a );
+            max = level.lz.ups[it.a].max;
+
+            if ( n >= max )
+                lz_text( self.lz_vals[i], "MAXIMO" );
+            else
+                lz_text( self.lz_vals[i], n + "/" + max + "   $" + level.lz.price[n] );
+        }
+        else if ( it.type == "class" )
+        {
+            if ( !isdefined( self.lz_class ) )
+                lz_text( self.lz_vals[i], "GRATIS" );
+            else if ( self.lz_class.id == it.a )
+                lz_text( self.lz_vals[i], "SUA CLASSE" );
+            else
+                lz_text( self.lz_vals[i], "$" + level.lz.classprice );
+        }
+        else if ( it.type == "myaura" )
+        {
+            if ( isdefined( self.lz_noaura ) )
+                lz_text( self.lz_vals[i], "NAO" );
+            else
+                lz_text( self.lz_vals[i], "SIM" );
         }
         else if ( it.type == "sub" )
             lz_text( self.lz_vals[i], ">" );
@@ -1595,19 +2131,21 @@ lz_menu_loop()
         }
 
         m = self.lz_cur;
-        it = m.items[m.cur];
+        cur = self lz_pos( m );
+        it = m.items[cur];
         step = self lz_step();
 
         if ( step == 1 || step == -1 )
         {
-            m.cur = m.cur + step;
+            cur = cur + step;
 
-            if ( m.cur < 0 )
-                m.cur = m.items.size - 1;
+            if ( cur < 0 )
+                cur = m.items.size - 1;
 
-            if ( m.cur >= m.items.size )
-                m.cur = 0;
+            if ( cur >= m.items.size )
+                cur = 0;
 
+            self.lz_ci[m.id] = cur;
             self lz_draw();
         }
         else if ( step == 2 || step == -2 )
@@ -1717,6 +2255,28 @@ lz_select( it )
 
         self.lz_path[self.lz_path.size] = self.lz_cur;
         self.lz_cur = next;
+        return;
+    }
+
+    if ( it.type == "up" )
+    {
+        self lz_buy( it.a );
+        return;
+    }
+
+    if ( it.type == "class" )
+    {
+        self lz_pick_class( it.a );
+        return;
+    }
+
+    if ( it.type == "myaura" )
+    {
+        if ( isdefined( self.lz_noaura ) )
+            self.lz_noaura = undefined;
+        else
+            self.lz_noaura = 1;
+
         return;
     }
 
