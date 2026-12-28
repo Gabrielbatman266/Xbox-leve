@@ -642,6 +642,7 @@ lz_player_init()
     self thread lz_player_loop();
     self thread lz_jump_loop();
 
+    self thread lz_bank_loop();
     self thread lz_aura_loop();
     self thread lz_revive_loop();
     self thread lz_respawn_loop();
@@ -652,7 +653,7 @@ lz_player_init()
     else
     {
         self thread lz_counter_loop();
-        self iprintlnbold( "^2LEVE ZOMBIES 1.2 ^7pronto!  Segure ^3[{+speed_throw}] ^7e aperte ^3[{+melee}]" );
+        self iprintlnbold( "^2LEVE ZOMBIES 1.3 ^7pronto!  Segure ^3[{+speed_throw}] ^7e aperte ^3[{+melee}]" );
     }
 }
 
@@ -950,6 +951,15 @@ lz_do( act, arg )
             foreach ( p in targets )
                 p lz_add_money( arg );
 
+            break;
+        case "bankin":
+            self lz_bank_in( arg );
+            break;
+        case "bankout":
+            self lz_bank_out( arg );
+            break;
+        case "bankset":
+            self lz_bank_restore();
             break;
         case "zero":
             foreach ( p in targets )
@@ -1309,6 +1319,200 @@ lz_perk_flip( p )
         foreach ( t in lz_targets() )
             t thread lz_perk_give( p );
     }
+}
+
+// ---------------------------------------------------------------- banco
+
+// O cofre do jogo ja funciona offline, mas o saldo comeca em 0. account_value vai de 0 a 250 (x1000).
+// O script do jogo nao grava arquivos: o saldo fica numa dvar (dura ate fechar o jogo), tambem vai
+// para a estatistica do perfil, e o jogador pode digitar de volta o valor que anotou.
+lz_bank_loop()
+{
+    self endon( "disconnect" );
+
+    if ( !isdefined( self.account_value ) )
+        self.account_value = 0;
+
+    // online quem manda e o banco oficial
+    if ( !sessionmodeisonlinegame() )
+    {
+        v = lz_bank_read( self.name );
+
+        if ( v < 0 )
+        {
+            v = self maps\mp\zombies\_zm_stats::get_map_stat( "depositBox", "zm_transit" );
+
+            if ( !isdefined( v ) )
+                v = 0;
+        }
+
+        self.account_value = lz_bank_fit( v );
+    }
+
+    last = self.account_value;
+    self thread lz_bank_remind();
+
+    if ( last > 0 )
+        self lz_msg( "seu banco tem ^2$" + last * 1000 );
+
+    for (;;)
+    {
+        wait 0.5;
+
+        if ( self.account_value == last )
+            continue;
+
+        last = self.account_value;
+        self lz_msg( "banco: ^2$" + last * 1000 );
+        lz_bank_write( self.name, last );
+        self maps\mp\zombies\_zm_stats::set_map_stat( "depositBox", last, "zm_transit" );
+    }
+}
+
+lz_bank_remind()
+{
+    self endon( "disconnect" );
+    level waittill( "end_game" );
+    wait 1;
+
+    if ( self.account_value > 0 )
+        self iprintlnbold( "^3Banco: ^2$" + self.account_value * 1000 + " ^7- anote antes de desligar" );
+}
+
+lz_bank_fit( v )
+{
+    v = int( v );
+
+    if ( v < 0 )
+        return 0;
+
+    if ( v > 250 )
+        return 250;
+
+    return v;
+}
+
+// -1 quando este jogador ainda nao tem saldo guardado
+lz_bank_read( name )
+{
+    foreach ( e in strtok( getdvar( #"lz_bank" ), ";" ) )
+    {
+        kv = strtok( e, "=" );
+
+        if ( kv.size == 2 && kv[0] == name )
+            return int( kv[1] );
+    }
+
+    return -1;
+}
+
+lz_bank_write( name, v )
+{
+    out = name + "=" + v;
+    n = 1;
+
+    // guarda ate 8 jogadores, o mais recente primeiro
+    foreach ( e in strtok( getdvar( #"lz_bank" ), ";" ) )
+    {
+        kv = strtok( e, "=" );
+
+        if ( kv.size == 2 && kv[0] != name && n < 8 )
+        {
+            out = out + ";" + e;
+            n++;
+        }
+    }
+
+    setdvar( "lz_bank", out );
+}
+
+// k em milhares; 0 = tudo o que der
+lz_bank_in( k )
+{
+    if ( k == 0 )
+        k = int( self.score / 1000 );
+
+    if ( k > 250 - self.account_value )
+        k = 250 - self.account_value;
+
+    if ( k < 1 || self.score < k * 1000 )
+    {
+        self lz_msg( "^1nao da para depositar" );
+        return;
+    }
+
+    self lz_add_money( 0 - k * 1000 );
+    self.account_value = self.account_value + k;
+}
+
+lz_bank_out( k )
+{
+    if ( k == 0 || k > self.account_value )
+        k = self.account_value;
+
+    if ( k < 1 )
+    {
+        self lz_msg( "^1o banco esta vazio" );
+        return;
+    }
+
+    self.account_value = self.account_value - k;
+    self lz_add_money( k * 1000 );
+}
+
+lz_bank_digit( id )
+{
+    if ( isdefined( self.lz_digits ) && isdefined( self.lz_digits[id] ) )
+        return self.lz_digits[id];
+
+    return 0;
+}
+
+lz_bank_turn( id, dir )
+{
+    max = 9;
+
+    if ( id == 100 )
+        max = 2;
+
+    n = self lz_bank_digit( id ) + dir;
+
+    if ( n > max )
+        n = 0;
+
+    if ( n < 0 )
+        n = max;
+
+    if ( !isdefined( self.lz_digits ) )
+        self.lz_digits = [];
+
+    self.lz_digits[id] = n;
+}
+
+lz_bank_restore()
+{
+    v = lz_bank_fit( self lz_bank_digit( 100 ) * 100 + self lz_bank_digit( 10 ) * 10 + self lz_bank_digit( 1 ) );
+    self.account_value = v;
+    self.lz_digits = undefined;
+}
+
+lz_bank_items()
+{
+    lz_menu( "bank", "BANCO" );
+    lz_item( "bank", "Meu saldo" );
+    lz_item( "act", "Guardar 1000", "bankin", 1 );
+    lz_item( "act", "Guardar 10000", "bankin", 10 );
+    lz_item( "act", "Guardar tudo", "bankin", 0 );
+    lz_item( "act", "Sacar 1000", "bankout", 1 );
+    lz_item( "act", "Sacar 10000", "bankout", 10 );
+    lz_item( "act", "Sacar tudo", "bankout", 0 );
+    lz_item( "sub", "Recuperar valor anotado", "note" );
+    lz_menu( "note", "VALOR QUE EU ANOTEI" );
+    lz_item( "digit", "Centena de mil", 100 );
+    lz_item( "digit", "Dezena de mil", 10 );
+    lz_item( "digit", "Milhar", 1 );
+    lz_item( "digit", "Total", 0 );
+    lz_item( "act", "Confirmar", "bankset" );
 }
 
 // ---------------------------------------------------------------- classes e upgrades
@@ -1676,10 +1880,12 @@ lz_shop_items()
     foreach ( id in strtok( "gun melee attack speed sprint jump hp regen revive money", " " ) )
         lz_item( "up", level.lz.ups[id].label, id );
 
+    lz_bank_items();
     // tela inicial de quem nao e o dono da partida
-    lz_menu( "shop", "CLASSES E UPGRADES" );
+    lz_menu( "shop", "LEVE ZOMBIES" );
     lz_item( "sub", "Escolher classe", "class" );
     lz_item( "sub", "Comprar upgrades", "ups" );
+    lz_item( "sub", "Banco", "bank" );
 }
 
 // ---------------------------------------------------------------- menus
@@ -1723,6 +1929,7 @@ lz_build_menus()
     lz_menu( "main", "LEVE ZOMBIES" );
     lz_item( "sub", "Escolher classe", "class" );
     lz_item( "sub", "Comprar upgrades", "ups" );
+    lz_item( "sub", "Banco", "bank" );
     lz_item( "sub", "Perfis prontos", "prof" );
     lz_item( "sub", "Jogador", "player" );
     lz_item( "sub", "Armas e dano", "gun" );
@@ -2075,6 +2282,15 @@ lz_draw()
             else
                 lz_text( self.lz_vals[i], n + "/" + max + "   $" + level.lz.price[n] );
         }
+        else if ( it.type == "bank" )
+            lz_number( self.lz_vals[i], self.account_value * 1000 );
+        else if ( it.type == "digit" )
+        {
+            if ( it.a > 0 )
+                lz_number( self.lz_vals[i], self lz_bank_digit( it.a ) );
+            else
+                lz_number( self.lz_vals[i], 1000 * lz_bank_fit( self lz_bank_digit( 100 ) * 100 + self lz_bank_digit( 10 ) * 10 + self lz_bank_digit( 1 ) ) );
+        }
         else if ( it.type == "class" )
         {
             if ( !isdefined( self.lz_class ) )
@@ -2225,6 +2441,12 @@ lz_side( it, dir )
     if ( it.type == "perk" )
     {
         self lz_perk_flip( it.a );
+        return;
+    }
+
+    if ( it.type == "digit" && it.a > 0 )
+    {
+        self lz_bank_turn( it.a, dir );
         return;
     }
 
