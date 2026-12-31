@@ -3210,7 +3210,7 @@ lz_purge()
 
 lz_draw()
 {
-    if ( level.lz.seen_n > 70 )
+    if ( level.lz.seen_n > 28 )
         lz_purge();
 
     m = self.lz_cur;
