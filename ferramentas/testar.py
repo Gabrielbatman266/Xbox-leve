@@ -9,7 +9,7 @@ def gerar(c='main',ok=True):
 def pac(i,ini,**f):
     d=W/'pacotes'/i; shutil.rmtree(d,ignore_errors=True); d.mkdir(parents=True); (d/'pacote.ini').write_text(ini)
     for n,b in f.get('f',{}).items(): q=d/'arquivos'/n; q.parent.mkdir(parents=True,exist_ok=True); q.write_bytes(b)
-B='Game:\\User\\Scripts\\Utility\\Central Leve\\'; G='Hdd1:\\Games\\Black Ops 2\\'; T=G+'raw\\maps\\mp\\gametypes_zm\\_clientids.gsc'
+B='Game:\\User\\Scripts\\Utility\\Central Leve\\'; G='Hdd1:\\Games\\Black Ops 2\\'; T=G+'obsidian\\gsc\\maps\\mp\\gametypes_zm\\_clientids.gsc'
 class X:
     def __init__(s): s.fs={}; s.dirs={'hdd1:\\','game:\\'}; s.conf={'Skin':'padrao'}; s.net=True; s.bad=None; s.ro=None; s.apps=True; s.put(G+'default_mp.xex',b'x')
     def mk(s,p):
@@ -71,7 +71,7 @@ class X:
         g.FileSystem=tb(dict(FileExists=ex,CopyFile=cp,MoveFile=mv,DeleteFile=lambda p:s.fs.pop(ab(p).lower(),None) is not None,CreateDirectory=lambda p:(s.mk(ab(p)),True)[1],DeleteDirectory=rmd,GetFilesAndDirectories=ls,ReadFile=lambda p:(s.get(ab(p)) or b'').decode('latin-1') or None,WriteFile=lambda p,t:(s.put(ab(p),t.encode('latin-1')),True)[1]))
         g.Http=tb(dict(GetEx=http,Get=lambda u,p=None:http(u,None,p))); g.Sql=tb(dict(ExecuteFetchRows=sql)); g.ZipFile=tb(dict(OpenFile=opn)); g.Settings=tb(dict(GetSystem=gs,GetUser=gs,SetSystem=ss,SetUser=ss)); g.os=None
         lua.execute(s.get(B+'main.lua')); g.main(); assert not any('Algo deu errado' in m for m in s.log),s.log; assert not ans,ans; assert not any(k.startswith((B+'Downloads').lower()) for k in s.fs); return s
-C=W/'pacotes/central/arquivos'; MOD=(W/'pacotes/leve-zombies/arquivos/raw/maps/mp/gametypes_zm/_clientids.gsc').read_bytes()
+C=W/'pacotes/central/arquivos'; MOD=(W/'pacotes/leve-zombies/arquivos/obsidian/gsc/maps/mp/gametypes_zm/_clientids.gsc').read_bytes()
 def novo():
     x=X(); x.put(B+'main.lua',(C/'main.lua').read_bytes()); x.put(B+'icon.png',(C/'icon.png').read_bytes()); return x
 n=0
@@ -86,7 +86,7 @@ v=novo(); v.net=None; v.run(); ok('sem internet' in v.log[0]); v.net=False; v.ru
 v=novo(); v.put(T,b'velho'); v.bad='_clientids'; v.run(); ok('incompleto' in v.log[0] and v.get(T)==b'velho',v.log)
 v=novo(); v.put(T,b'velho'); v.ro='_clientids.gsc'; v.run(); ok('gravar' in v.log[0] and v.get(T)==b'velho',v.log)
 # mod novo chega so por mudar o arquivo; outro script, app, skin, zip, configuracao, arquivo no disco
-(W/'pacotes/leve-zombies/arquivos/raw/maps/mp/gametypes_zm/_clientids.gsc').write_bytes(MOD+b'2')
+(W/'pacotes/leve-zombies/arquivos/obsidian/gsc/maps/mp/gametypes_zm/_clientids.gsc').write_bytes(MOD+b'2')
 pac('meu-script','nome=Meu Script\ntipo=script\npasta=Meu Script\n',f={'main.lua':b'x=1','sub dir/a.txt':b'a'})
 pac('meu-app','nome=Meu App\ntipo=app\npasta=Meu App\n',f={'default.xex':b'app'})
 pac('skin','nome=Skin\ntipo=aurora\npasta=Skins\nsistema.Skin=nova\nsistema.NaoExiste=1\n',f={'nova.xzp':b's'})
@@ -103,7 +103,7 @@ x.run('saiu do GitHub','Remover','Skin','Remover','Remover','SAIR','Depois'); ok
 (C/'main.lua').write_bytes((C/'main.lua').read_bytes()+b'\n-- nova\n'); gerar('c4'); x.run(); ok('foi atualizada' in x.log[0] and x.get(B+'main.lua').endswith(b'-- nova\n'),x.log); x.run(); ok(x.log==[])
 # catalogo adulterado nao escapa da pasta
 m=SNAP['main']['catalogo.ini']; import re
-for mal in ('..\\..\\x.gsc','launch.ini','Hdd1:\\x','\\x'): SNAP['main']={**SNAP['c4'],'catalogo.ini':re.sub(rb'raw\\maps[^\n]*',mal.replace('\\','\\\\').encode(),m)}; v=novo(); v.fs[(B+'main.lua').lower()]=(B+'main.lua',(C/'main.lua').read_bytes()); a=set(v.fs); v.run(); ok('nao permitido' in v.log[0],v.log); ok(set(v.fs)-a<={(B+'instalados.ini').lower()})
+for mal in ('..\\..\\x.gsc','launch.ini','Hdd1:\\x','\\x'): SNAP['main']={**SNAP['c4'],'catalogo.ini':re.sub(rb'obsidian\\gsc\\maps[^\n]*',mal.replace('\\','\\\\').encode(),m)}; v=novo(); v.fs[(B+'main.lua').lower()]=(B+'main.lua',(C/'main.lua').read_bytes()); a=set(v.fs); v.run(); ok('nao permitido' in v.log[0],v.log); ok(set(v.fs)-a<={(B+'instalados.ini').lower()})
 # o gerador recusa erro antes de publicar
 for ini,f,e in (('nome=a\ntipo=jogo\n',{'a':b'1'},'TitleID'),('nome=a\ntipo=xyz\n',{'a':b'1'},'nao existe'),('nome=a\ntipo=disco\n',{'launch.ini':b'1'},'nao e permitido'),('nome=a\ntipo=disco\n',{'n'*43:b'1'},'42'),('nome=a\ntipo=disco\n',{},'vazio')): pac('ruim',ini,f=f); r=gerar('z',False); ok(e in r,r)
 print(n,'verificacoes certas')
